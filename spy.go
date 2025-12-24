@@ -190,23 +190,31 @@ func extractSpyDirectly(fieldValue reflect.Value) *Spy {
 	}
 
 	// Buscar el campo Spy embebido
-	spyType := reflect.TypeOf((*Spy)(nil))
+	spyPtrType := reflect.TypeOf((*Spy)(nil))
+	spyValueType := reflect.TypeOf(Spy{})
 
 	for i := 0; i < fieldValue.NumField(); i++ {
 		field := fieldValue.Field(i)
 
-		// Verificar si este campo es de tipo *Spy
-		if field.Type() == spyType && !field.IsNil() {
+		// Verificar si este campo es de tipo *Spy (puntero)
+		if field.Type() == spyPtrType && !field.IsNil() {
 			// Convertir el reflect.Value a *Spy usando unsafe.Pointer
-			// Esto funciona incluso si el campo padre es privado
 			return (*Spy)(unsafe.Pointer(field.Pointer()))
+		}
+
+		// Verificar si este campo es de tipo Spy (valor)
+		if field.Type() == spyValueType {
+			// Retornar la dirección del valor
+			if field.CanAddr() {
+				return (*Spy)(unsafe.Pointer(field.Addr().Pointer()))
+			}
 		}
 	}
 
 	return nil
 }
 
-// extractSpyFromField extrae el campo *Spy embebido de un struct
+// extractSpyFromField extrae el campo Spy embebido de un struct
 func extractSpyFromField(st any) *Spy {
 	v := reflect.ValueOf(st)
 	if v.Kind() == reflect.Ptr {
@@ -217,14 +225,16 @@ func extractSpyFromField(st any) *Spy {
 		return nil
 	}
 
-	// Buscar campo embebido de tipo *Spy
 	t := v.Type()
+	spyPtrType := reflect.TypeOf((*Spy)(nil))
+	spyValueType := reflect.TypeOf(Spy{})
+
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
 		fieldType := t.Field(i)
 
-		// Verificar si es un campo embebido de tipo *Spy
-		if fieldType.Anonymous && field.Type() == reflect.TypeOf((*Spy)(nil)) {
+		// Verificar si es un campo embebido de tipo *Spy (puntero)
+		if fieldType.Anonymous && field.Type() == spyPtrType {
 			if field.CanInterface() {
 				if spy, ok := field.Interface().(*Spy); ok {
 					return spy
@@ -232,12 +242,27 @@ func extractSpyFromField(st any) *Spy {
 			}
 		}
 
+		// Verificar si es un campo embebido de tipo Spy (valor)
+		if fieldType.Anonymous && field.Type() == spyValueType {
+			if field.CanAddr() {
+				// Retornar la dirección del valor Spy
+				return field.Addr().Interface().(*Spy)
+			}
+		}
+
 		// También verificar campos nombrados de tipo *Spy
-		if field.Type() == reflect.TypeOf((*Spy)(nil)) {
+		if field.Type() == spyPtrType {
 			if field.CanInterface() {
 				if spy, ok := field.Interface().(*Spy); ok {
 					return spy
 				}
+			}
+		}
+
+		// También verificar campos nombrados de tipo Spy (valor)
+		if field.Type() == spyValueType {
+			if field.CanAddr() {
+				return field.Addr().Interface().(*Spy)
 			}
 		}
 	}
@@ -276,13 +301,19 @@ func (a *CalledFunc) WithParams(params ...any) *CalledFunc {
 }
 
 func (m *Spy) WatchCall(params ...any) {
-	// Auto-initialize if nil
+	// Auto-initialize if needed
 	if m == nil {
-		panic("happnd: WatchCall called on nil Spy - ensure your struct embeds *happnd.Spy and is initialized with happnd.NewSpy()")
+		panic("happnd: WatchCall called on nil Spy - ensure your struct embeds happnd.Spy")
+	}
+
+	// Lazy initialization: si calls es nil, inicializar
+	if m.calls == nil {
+		m.calls = make([]*CallRecord, 0)
+		m.failures = make([]*failureRecord, 0)
 	}
 
 	// Auto-detect owner si aún no está establecido
-	if m.owner == nil {
+	if m.owner == nil && m.ownerTypeName == "" {
 		m.autoDetectOwner()
 	}
 
