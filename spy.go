@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unsafe"
 )
 
 const Anything = "*"
@@ -36,6 +37,8 @@ type Spy struct {
 	failures []*failureRecord // Stores info about all failed expectations.
 	sync.RWMutex
 	unexpectedCalls []*CallRecord // Temporarily stores unexpected calls for graph drawing.
+	owner           any           // El struct que contiene este Spy (para búsqueda de dependencies)
+	ownerTypeName   string        // Nombre del tipo owner auto-detectado (ej: "test.Car")
 }
 
 func NewSpy() *Spy {
@@ -44,7 +47,245 @@ func NewSpy() *Spy {
 	}
 }
 
+// SetOwner establece el struct dueño de este Spy
+func (s *Spy) SetOwner(owner any) {
+	if s == nil {
+		return
+	}
+	s.owner = owner
+
+	// También establecer el ownerTypeName
+	if owner != nil {
+		ownerType := reflect.TypeOf(owner)
+		if ownerType.Kind() == reflect.Ptr {
+			ownerType = ownerType.Elem()
+		}
+		if ownerType.Kind() == reflect.Struct {
+			ownerPkgName := path.Base(ownerType.PkgPath())
+			s.ownerTypeName = fmt.Sprintf("%s.%s", ownerPkgName, ownerType.Name())
+		}
+	}
+}
+
+// Bind configura automáticamente el owner para todos los structs que tienen Spy embebido
+func Bind(structs ...any) {
+	for _, st := range structs {
+		spy := extractSpyFromField(st)
+		if spy != nil {
+			spy.SetOwner(st)
+		}
+	}
+}
+
+func (s *Spy) Called(function any) *CalledFunc {
+	if s == nil {
+		return &CalledFunc{
+			err: fmt.Errorf("happnd: Called() invoked on nil Spy - ensure your struct embeds *happnd.Spy and is initialized with happnd.NewSpy()"),
+		}
+	}
+
+	v := reflect.ValueOf(function)
+	if v.Kind() != reflect.Func {
+		return &CalledFunc{
+			err: fmt.Errorf("Called() expects a function, but received a value of type %T", function),
+		}
+	}
+
+	fullName := runtime.FuncForPC(v.Pointer()).Name()
+	calleeComponent, methodName := splitFullFuncName(fullName)
+
+	// Encontrar el Spy correcto buscando en los campos del owner
+	targetSpy := s
+	callerComponent := ""
+
+	// Usar ownerTypeName si está disponible (auto-detectado), o extraer de owner
+	ownerComponentName := s.ownerTypeName
+	if ownerComponentName == "" && s.owner != nil {
+		ownerType := reflect.TypeOf(s.owner)
+		if ownerType.Kind() == reflect.Ptr {
+			ownerType = ownerType.Elem()
+		}
+		if ownerType.Kind() == reflect.Struct {
+			ownerPkgName := path.Base(ownerType.PkgPath())
+			ownerComponentName = fmt.Sprintf("%s.%s", ownerPkgName, ownerType.Name())
+		}
+	}
+
+	if ownerComponentName != "" {
+		// Si el método pertenece a un struct diferente, buscarlo en los campos del owner
+		if calleeComponent != ownerComponentName {
+			// Solo buscar si tenemos un owner concreto (no solo el tipo)
+			if s.owner != nil {
+				ownerValue := reflect.ValueOf(s.owner)
+				if ownerValue.Kind() == reflect.Ptr {
+					ownerValue = ownerValue.Elem()
+				}
+
+				foundSpy := findSpyForMethod(ownerValue, methodName)
+				if foundSpy != nil {
+					targetSpy = foundSpy
+				}
+			}
+
+			// Establecer caller component solo para métodos de otros structs
+			callerComponent = ownerComponentName
+		}
+		// Si el método pertenece al mismo struct, no validamos caller
+		// (el test puede llamar directamente a car.StartEngine sin pasar por car)
+	}
+
+	return &CalledFunc{
+		times:           1,
+		funcName:        methodName,
+		callerComponent: callerComponent,
+		spy:             targetSpy,
+	}
+}
+
+// findSpyForMethod busca en los campos de un struct cuál tiene el método especificado
+func findSpyForMethod(structValue reflect.Value, methodName string) *Spy {
+	for i := 0; i < structValue.NumField(); i++ {
+		field := structValue.Field(i)
+
+		// Verificar si el campo tiene el método
+		if field.Kind() == reflect.Ptr && field.Type().Kind() == reflect.Ptr {
+			// Verificar si este tipo tiene el método
+			if method, ok := field.Type().MethodByName(methodName); ok && method.Name == methodName {
+				// Encontramos el campo que tiene este método
+				// Ahora extraer el Spy de este campo
+				// Usar reflection directamente sin Interface() para campos privados
+				spy := extractSpyDirectly(field)
+				if spy != nil {
+					return spy
+				}
+			}
+		}
+
+		// También verificar campos que no sean punteros
+		if field.Kind() == reflect.Struct && field.CanAddr() {
+			if method, ok := field.Addr().Type().MethodByName(methodName); ok && method.Name == methodName {
+				spy := extractSpyDirectly(field.Addr())
+				if spy != nil {
+					return spy
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// extractSpyDirectly extrae el Spy directamente navegando por los campos con reflection
+func extractSpyDirectly(fieldValue reflect.Value) *Spy {
+	// Si es un puntero, desreferenciarlo
+	if fieldValue.Kind() == reflect.Ptr {
+		if fieldValue.IsNil() {
+			return nil
+		}
+		fieldValue = fieldValue.Elem()
+	}
+
+	if fieldValue.Kind() != reflect.Struct {
+		return nil
+	}
+
+	// Buscar el campo Spy embebido
+	spyType := reflect.TypeOf((*Spy)(nil))
+
+	for i := 0; i < fieldValue.NumField(); i++ {
+		field := fieldValue.Field(i)
+
+		// Verificar si este campo es de tipo *Spy
+		if field.Type() == spyType && !field.IsNil() {
+			// Convertir el reflect.Value a *Spy usando unsafe.Pointer
+			// Esto funciona incluso si el campo padre es privado
+			return (*Spy)(unsafe.Pointer(field.Pointer()))
+		}
+	}
+
+	return nil
+}
+
+// extractSpyFromField extrae el campo *Spy embebido de un struct
+func extractSpyFromField(st any) *Spy {
+	v := reflect.ValueOf(st)
+	if v.Kind() == reflect.Ptr {
+		v = v.Elem()
+	}
+
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+
+	// Buscar campo embebido de tipo *Spy
+	t := v.Type()
+	for i := 0; i < v.NumField(); i++ {
+		field := v.Field(i)
+		fieldType := t.Field(i)
+
+		// Verificar si es un campo embebido de tipo *Spy
+		if fieldType.Anonymous && field.Type() == reflect.TypeOf((*Spy)(nil)) {
+			if field.CanInterface() {
+				if spy, ok := field.Interface().(*Spy); ok {
+					return spy
+				}
+			}
+		}
+
+		// También verificar campos nombrados de tipo *Spy
+		if field.Type() == reflect.TypeOf((*Spy)(nil)) {
+			if field.CanInterface() {
+				if spy, ok := field.Interface().(*Spy); ok {
+					return spy
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+type CalledFunc struct {
+	expectedArgs []any
+
+	callerComponent string
+	funcName        string
+	err             error
+	times           int
+	spy             *Spy
+}
+
+func (a *CalledFunc) Times(n int) *CalledFunc {
+	if a.err != nil {
+		return a
+	}
+	a.times = n
+	return a
+}
+
+func (a *CalledFunc) Once() *CalledFunc {
+	return a.Times(1)
+}
+
+func (a *CalledFunc) WithParams(params ...any) *CalledFunc {
+	if a.err != nil {
+		return a
+	}
+	a.expectedArgs = params
+	return a
+}
+
 func (m *Spy) WatchCall(params ...any) {
+	// Auto-initialize if nil
+	if m == nil {
+		panic("happnd: WatchCall called on nil Spy - ensure your struct embeds *happnd.Spy and is initialized with happnd.NewSpy()")
+	}
+
+	// Auto-detect owner si aún no está establecido
+	if m.owner == nil {
+		m.autoDetectOwner()
+	}
+
 	// We look up to 5 frames up the stack to find the test function.
 	// 0: runtime.Callers, 1: WatchCall, 2: Callee (e.g., DoWork), 3: Caller (e.g., Test function or another method)
 	pcs := make([]uintptr, 5)
@@ -85,6 +326,51 @@ func (m *Spy) WatchCall(params ...any) {
 	})
 }
 
+// autoDetectOwner detecta automáticamente el struct que contiene este Spy
+func (m *Spy) autoDetectOwner() {
+	// Obtener el frame del método que llamó a WatchCall
+	pcs := make([]uintptr, 3)
+	n := runtime.Callers(3, pcs) // Skip: runtime.Callers, autoDetectOwner, WatchCall
+	if n < 1 {
+		return
+	}
+
+	frames := runtime.CallersFrames(pcs[:n])
+	calleeFrame, _ := frames.Next()
+
+	// Obtener información del método
+	fullName := calleeFrame.Function
+	if fullName == "" {
+		return
+	}
+
+	// Extraer el tipo del receiver del método
+	// Por ejemplo: "github.com/user/pkg.(*Car).StartEngine" -> queremos Car
+	lastDot := strings.LastIndex(fullName, ".")
+	if lastDot == -1 {
+		return
+	}
+
+	beforeMethod := fullName[:lastDot]
+	lastSlash := strings.LastIndex(beforeMethod, "/")
+	var componentPart string
+	if lastSlash != -1 {
+		componentPart = beforeMethod[lastSlash+1:]
+	} else {
+		componentPart = beforeMethod
+	}
+
+	// Limpiar (*Tipo) a Tipo
+	componentPart = strings.ReplaceAll(componentPart, "(*", "")
+	componentPart = strings.ReplaceAll(componentPart, ")", "")
+
+	// Ahora tenemos algo como "test.Car"
+	// Guardar esta información para búsqueda posterior
+	// No podemos obtener el puntero al receiver directamente, pero podemos
+	// marcar que el owner fue auto-detectado y usar el tipo
+	m.ownerTypeName = componentPart
+}
+
 func (m *Spy) Clear() {
 	m.Lock()
 	defer m.Unlock()
@@ -97,53 +383,6 @@ func (m *Spy) TotalCalls() int {
 	m.RLock()
 	defer m.RUnlock()
 	return len(m.calls)
-}
-
-func (m *Spy) Happened(that ...*CalledFunc) (bool, error) {
-	m.RLock()
-	defer m.RUnlock()
-	// Clear any previous unexpected call records before a new check.
-	m.unexpectedCalls = nil
-
-	// Group recorded calls by function name for efficient lookup.
-	callsByFunc := make(map[string][]*CallRecord)
-	for _, call := range m.calls {
-		callsByFunc[call.CalleeMethod] = append(callsByFunc[call.CalleeMethod], call)
-	}
-
-	// Create a mutable copy of the grouped calls to work with.
-	copiedCalls := make(map[string][]*CallRecord, len(callsByFunc))
-	for funcName, calls := range callsByFunc {
-		callsCopy := make([]*CallRecord, len(calls))
-		copy(callsCopy, calls)
-		copiedCalls[funcName] = callsCopy
-	}
-
-	errs := m.verifyExpectations(copiedCalls, that)
-
-	// Check for unexpected calls *after* verifying expectations.
-	// The `verifyExpectations` function sets `lastFailure` if an assertion fails.
-	if unexpectedErr := m.checkUnexpectedCalls(copiedCalls); unexpectedErr != nil {
-		errs = append(errs, unexpectedErr.Error())
-	}
-
-	if len(errs) > 0 {
-		// On failure, generate the graph and include it in the error.
-		// The graph drawing logic will automatically include failure annotations if `m.lastFailure` was set.
-
-		// Check if all calls belong to the same package to simplify the graph.
-		commonPackage, allSame := m.checkAndGetCommonPackage()
-		var graph string
-		if allSame {
-			graph = m.DrawGraph(commonPackage)
-		} else {
-			graph = m.DrawGraph("") // Pass empty string if packages are mixed
-		}
-		errorReport := fmt.Sprintf("\nfound %d error(s) during expectation assertion:\n- %s", len(errs), strings.Join(errs, "\n- "))
-		return false, fmt.Errorf("%s%s", graph, errorReport)
-	}
-
-	return true, nil
 }
 
 // checkAndGetCommonPackage iterates through all recorded calls to see if they share a single common package.
@@ -426,4 +665,70 @@ func splitFullFuncName(fullName string) (component, method string) {
 type Matcher interface {
 	Matches(x any) bool
 	String() string
+}
+
+func Happened(that ...*CalledFunc) (bool, error) {
+	if len(that) == 0 {
+		return true, nil // No expectations, so nothing to check.
+	}
+
+	// Recolectar todos los Spys únicos de las expectativas
+	spySet := make(map[*Spy]bool)
+	for _, assertion := range that {
+		if assertion.spy == nil {
+			return false, fmt.Errorf("happnd: cannot call Happened with an expectation created without a spy")
+		}
+		spySet[assertion.spy] = true
+	}
+
+	// Recolectar TODAS las llamadas de TODOS los Spys en un árbol unificado
+	var allCalls []*CallRecord
+	for spy := range spySet {
+		spy.RLock()
+		allCalls = append(allCalls, spy.calls...)
+		spy.RUnlock()
+	}
+
+	// Crear un Spy virtual que contiene el árbol unificado
+	virtualSpy := &Spy{
+		calls:           allCalls,
+		failures:        make([]*failureRecord, 0),
+		unexpectedCalls: nil,
+	}
+
+	// Group recorded calls by function name for efficient lookup.
+	callsByFunc := make(map[string][]*CallRecord)
+	for _, call := range virtualSpy.calls {
+		callsByFunc[call.CalleeMethod] = append(callsByFunc[call.CalleeMethod], call)
+	}
+
+	// Create a mutable copy of the grouped calls to work with.
+	copiedCalls := make(map[string][]*CallRecord, len(callsByFunc))
+	for funcName, calls := range callsByFunc {
+		callsCopy := make([]*CallRecord, len(calls))
+		copy(callsCopy, calls)
+		copiedCalls[funcName] = callsCopy
+	}
+
+	errs := virtualSpy.verifyExpectations(copiedCalls, that)
+
+	// Check for unexpected calls *after* verifying expectations.
+	if unexpectedErr := virtualSpy.checkUnexpectedCalls(copiedCalls); unexpectedErr != nil {
+		errs = append(errs, unexpectedErr.Error())
+	}
+
+	if len(errs) > 0 {
+		// On failure, generate the graph and include it in the error.
+		commonPackage, allSame := virtualSpy.checkAndGetCommonPackage()
+		var graph string
+		if allSame {
+			graph = virtualSpy.DrawGraph(commonPackage)
+		} else {
+			graph = virtualSpy.DrawGraph("") // Pass empty string if packages are mixed
+		}
+		errorReport := fmt.Sprintf("\nfound %d error(s) during expectation assertion:\n- %s", len(errs), strings.Join(errs, "\n- "))
+		return false, fmt.Errorf("%s%s", graph, errorReport)
+	}
+
+	return true, nil
 }

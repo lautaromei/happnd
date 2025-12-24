@@ -31,9 +31,9 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse()
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("hello", 123).Once(),
-			Called(subject.DoSomethingElse).WithParams(),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("hello", 123).Once(),
+			spy.Called(subject.DoSomethingElse).WithParams(),
 		)
 
 		if !ok {
@@ -49,8 +49,8 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse() // This one is unexpected
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("hello", 123),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("hello", 123),
 		)
 
 		if ok {
@@ -67,9 +67,9 @@ func TestSpy_Happened(t *testing.T) {
 		spy.Clear()
 		subject.DoSomething("hello", 123)
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("hello", 123),
-			Called(subject.DoSomethingElse), // This one is missing
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("hello", 123),
+			spy.Called(subject.DoSomethingElse), // This one is missing
 		)
 
 		if ok {
@@ -86,8 +86,8 @@ func TestSpy_Happened(t *testing.T) {
 		spy.Clear()
 		subject.DoSomething("world", 456)
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("hello", 123),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("hello", 123),
 		)
 
 		if ok {
@@ -108,8 +108,8 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomething("hello", 123)
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("hello", 123).Once(),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("hello", 123).Once(),
 		)
 
 		if ok {
@@ -131,8 +131,8 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("repeat", 0)
 		subject.DoSomething("repeat", 0)
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams("repeat", 0).Times(3),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams("repeat", 0).Times(3),
 		)
 
 		if !ok {
@@ -144,8 +144,8 @@ func TestSpy_Happened(t *testing.T) {
 		spy.Clear()
 		subject.DoSomething("any string", 999)
 
-		ok, err := spy.Happened(
-			Called(subject.DoSomething).WithParams(Anything, 999),
+		ok, err := Happened(
+			spy.Called(subject.DoSomething).WithParams(Anything, 999),
 		)
 
 		if !ok {
@@ -213,9 +213,9 @@ func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
 		outer.PerformAction()
 
 		expectedData := CustomData{ID: 1, Name: "Test Data"}
-		ok, err := spy.Happened(
-			Called(outer.PerformAction).Once(),
-			Called(inner.ProcessData).WithParams(expectedData).Once(),
+		ok, err := Happened(
+			spy.Called(outer.PerformAction).Once(),
+			spy.Called(inner.ProcessData).WithParams(expectedData).Once(),
 		)
 
 		if !ok {
@@ -228,8 +228,8 @@ func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
 		outer.PerformAction()
 
 		wrongData := CustomData{ID: 99, Name: "Wrong Data"}
-		ok, _ := spy.Happened(
-			Called(inner.ProcessData).WithParams(wrongData).Once(),
+		ok, _ := Happened(
+			spy.Called(inner.ProcessData).WithParams(wrongData).Once(),
 		)
 
 		if ok {
