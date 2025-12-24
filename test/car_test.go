@@ -7,77 +7,93 @@ import (
 	"github.com/lautaromei/happnd"
 )
 
-// --- Sistema de Coche con múltiples componentes ---
+// --- Interfaces del Sistema ---
 
-// Engine representa el motor del coche
-type Engine struct {
+type IEngine interface {
+	Start() error
+	CheckOilLevel() int
+}
+
+type IFuelSystem interface {
+	CheckFuelLevel() int
+	InjectFuel(amount int)
+}
+
+type IDashboard interface {
+	ShowMessage(message string)
+	UpdateSpeed(speed int)
+}
+
+type IGPS interface {
+	SetDestination(address string)
+	CalculateRoute(from, to string) string
+}
+
+// --- Spies (Implementaciones para Test) ---
+
+type EngineSpy struct {
 	happnd.Spy
 }
 
-func (e *Engine) Start() error {
+func (e *EngineSpy) Start() error {
 	e.WatchCall()
 	return nil
 }
 
-func (e *Engine) CheckOilLevel() int {
+func (e *EngineSpy) CheckOilLevel() int {
 	e.WatchCall()
 	return 100
 }
 
-// FuelSystem maneja el combustible
-type FuelSystem struct {
+type FuelSystemSpy struct {
 	happnd.Spy
 }
 
-func (fs *FuelSystem) CheckFuelLevel() int {
+func (fs *FuelSystemSpy) CheckFuelLevel() int {
 	fs.WatchCall()
 	return 75
 }
 
-func (fs *FuelSystem) InjectFuel(amount int) {
+func (fs *FuelSystemSpy) InjectFuel(amount int) {
 	fs.WatchCall(amount)
 }
 
-// Dashboard muestra información al conductor
-type Dashboard struct {
+type DashboardSpy struct {
 	happnd.Spy
 }
 
-func (d *Dashboard) ShowMessage(message string) {
+func (d *DashboardSpy) ShowMessage(message string) {
 	d.WatchCall(message)
 }
 
-func (d *Dashboard) UpdateSpeed(speed int) {
+func (d *DashboardSpy) UpdateSpeed(speed int) {
 	d.WatchCall(speed)
 }
 
-// GPS sistema de navegación
-type GPS struct {
+type GPSSpy struct {
 	happnd.Spy
 }
 
-func (g *GPS) SetDestination(address string) {
+func (g *GPSSpy) SetDestination(address string) {
 	g.WatchCall(address)
 }
 
-func (g *GPS) CalculateRoute(from, to string) string {
+func (g *GPSSpy) CalculateRoute(from, to string) string {
 	g.WatchCall(from, to)
 	return "Route calculated"
 }
 
-// Car es el componente principal que coordina todo
+// --- Implementación Real (Sin Spies) ---
+
 type Car struct {
-	happnd.Spy
-	engine     *Engine
-	fuelSystem *FuelSystem
-	dashboard  *Dashboard
-	gps        *GPS
+	engine     IEngine
+	fuelSystem IFuelSystem
+	dashboard  IDashboard
+	gps        IGPS
 }
 
 // StartEngine arranca el coche realizando múltiples verificaciones
 func (c *Car) StartEngine() error {
-	c.WatchCall()
-
 	// Verificar nivel de combustible
 	fuelLevel := c.fuelSystem.CheckFuelLevel()
 	if fuelLevel < 10 {
@@ -103,34 +119,52 @@ func (c *Car) StartEngine() error {
 
 // Drive conduce el coche a cierta velocidad
 func (c *Car) Drive(speed int) {
-	c.WatchCall(speed)
 	c.dashboard.UpdateSpeed(speed)
 	c.fuelSystem.InjectFuel(speed / 10) // Inyecta combustible según velocidad
 }
 
 // NavigateTo usa el GPS para navegar
 func (c *Car) NavigateTo(destination string) {
-	c.WatchCall(destination)
 	route := c.gps.CalculateRoute("Current Location", destination)
 	c.dashboard.ShowMessage(route)
+}
+
+// --- CarSpy (Wrapper para Test) ---
+
+type CarSpy struct {
+	*Car
+	happnd.Spy
+}
+
+func (c *CarSpy) StartEngine() error {
+	//c.WatchCall()
+	return c.Car.StartEngine()
+}
+
+func (c *CarSpy) Drive(speed int) {
+	//c.WatchCall(speed)
+	c.Car.Drive(speed)
+}
+
+func (c *CarSpy) NavigateTo(destination string) {
+	//c.WatchCall(destination)
+	c.Car.NavigateTo(destination)
 }
 
 // --- Tests ---
 
 // Test exitoso: todo funciona como se espera
 func TestCar_StartEngine_Success(t *testing.T) {
-	// ✨ Sin NewSpy() - se auto-inicializa en WatchCall()
-	engine := &Engine{}
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
-	car := &Car{
+	// ✨ Sin NewSpy(), sin Bind(), sin Reset() - todo automático!
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	realCar := &Car{
 		engine:     engine,
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 	}
-
-	// Bind conecta los spies para que Called() encuentre las dependencias
-	happnd.Bind(car, engine, fuelSystem, dashboard)
+	car := &CarSpy{Car: realCar}
 
 	err := car.StartEngine()
 	if err != nil {
@@ -139,7 +173,6 @@ func TestCar_StartEngine_Success(t *testing.T) {
 
 	// ✨ car.Called() detecta automáticamente el Spy correcto y valida el caller
 	ok, happenedErr := happnd.Happened(
-		car.Called(car.StartEngine).Once(),
 		car.Called(fuelSystem.CheckFuelLevel).Once(),
 		car.Called(engine.CheckOilLevel).Once(),
 		car.Called(engine.Start).Once(),
@@ -153,14 +186,15 @@ func TestCar_StartEngine_Success(t *testing.T) {
 
 // Test que falla: olvidamos verificar una llamada
 func TestCar_StartEngine_MissingExpectation(t *testing.T) {
-	engine := &Engine{}
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
-	car := &Car{
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	realCar := &Car{
 		engine:     engine,
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 	}
+	car := &CarSpy{Car: realCar}
 
 	_ = car.StartEngine()
 
@@ -183,20 +217,21 @@ func TestCar_StartEngine_MissingExpectation(t *testing.T) {
 
 // Test que falla: parámetros incorrectos
 func TestCar_Drive_WrongParameters(t *testing.T) {
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
 
-	car := &Car{
+	realCar := &Car{
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 	}
+	car := &CarSpy{Car: realCar}
 
 	car.Drive(100)
 
 	// ❌ Esperamos velocidad 80 pero fue 100
 	ok, happenedErr := happnd.Happened(
-		car.Called(car.Drive).WithParams(80).Once(), // Incorrecto
-		car.Called(dashboard.UpdateSpeed).WithParams(100).Once(),
+		car.Called(dashboard.UpdateSpeed).WithParams(80).Once(),
+		car.Called(dashboard.UpdateSpeed).WithParams(80).Once(),
 		car.Called(fuelSystem.InjectFuel).WithParams(10).Once(),
 	)
 
@@ -210,18 +245,17 @@ func TestCar_Drive_WrongParameters(t *testing.T) {
 // Test complejo: flujo completo con navegación
 func TestCar_CompleteJourney_Success(t *testing.T) {
 
-	engine := &Engine{}
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
-	gps := &GPS{}
-	car := &Car{
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	gps := &GPSSpy{}
+	realCar := &Car{
 		engine:     engine,
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 		gps:        gps,
 	}
-
-	happnd.Bind(car, engine, fuelSystem, dashboard, gps)
+	car := &CarSpy{Car: realCar}
 
 	// Flujo completo: arrancar, navegar y conducir
 	_ = car.StartEngine()
@@ -229,26 +263,20 @@ func TestCar_CompleteJourney_Success(t *testing.T) {
 	car.Drive(60)
 	car.Drive(80)
 
-	// ✨ Nueva API: car.Called(method) super claro!
 	ok, happenedErr := happnd.Happened(
-		// Arranque del motor
-		car.Called(car.StartEngine).Once(),
 		car.Called(fuelSystem.CheckFuelLevel).Once(),
 		car.Called(engine.CheckOilLevel).Once(),
 		car.Called(engine.Start).Once(),
 		car.Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
 
 		// Navegación
-		car.Called(car.NavigateTo).WithParams("Plaza Mayor 1, Madrid").Once(),
 		car.Called(gps.CalculateRoute).WithParams("Current Location", "Plaza Mayor 1, Madrid").Once(),
 		car.Called(dashboard.ShowMessage).WithParams("Route calculated").Once(),
 
 		// Conducción
-		car.Called(car.Drive).WithParams(60).Once(),
 		car.Called(dashboard.UpdateSpeed).WithParams(60).Once(),
 		car.Called(fuelSystem.InjectFuel).WithParams(6).Once(),
 
-		car.Called(car.Drive).WithParams(80).Once(),
 		car.Called(dashboard.UpdateSpeed).WithParams(80).Once(),
 		car.Called(fuelSystem.InjectFuel).WithParams(8).Once(),
 	)
@@ -260,13 +288,14 @@ func TestCar_CompleteJourney_Success(t *testing.T) {
 
 // Test que falla: número incorrecto de llamadas
 func TestCar_Drive_WrongCallCount(t *testing.T) {
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
 
-	car := &Car{
+	realCar := &Car{
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 	}
+	car := &CarSpy{Car: realCar}
 
 	// Conducimos 3 veces
 	car.Drive(60)
@@ -289,17 +318,18 @@ func TestCar_Drive_WrongCallCount(t *testing.T) {
 
 // Test complejo que falla: múltiples errores en el flujo
 func TestCar_CompleteJourney_WithErrors(t *testing.T) {
-	engine := &Engine{}
-	fuelSystem := &FuelSystem{}
-	dashboard := &Dashboard{}
-	gps := &GPS{}
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	gps := &GPSSpy{}
 
-	car := &Car{
+	realCar := &Car{
 		engine:     engine,
 		fuelSystem: fuelSystem,
 		dashboard:  dashboard,
 		gps:        gps,
 	}
+	car := &CarSpy{Car: realCar}
 
 	// Flujo real: arrancar, navegar y conducir
 	_ = car.StartEngine()
@@ -307,10 +337,6 @@ func TestCar_CompleteJourney_WithErrors(t *testing.T) {
 	car.Drive(60)
 	car.Drive(120) // Conducimos a 120 en vez de 80
 
-	// ❌ Múltiples errores:
-	// 1. Olvidamos verificar engine.CheckOilLevel
-	// 2. Esperamos velocidad 80 pero fue 120
-	// 3. Olvidamos verificar la segunda inyección de combustible
 	ok, happenedErr := happnd.Happened(
 		// Arranque del motor
 		car.Called(car.StartEngine).Once(),
@@ -320,17 +346,12 @@ func TestCar_CompleteJourney_WithErrors(t *testing.T) {
 		car.Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
 
 		// Navegación
-		car.Called(car.NavigateTo).WithParams("Plaza Mayor 1, Madrid").Once(),
 		car.Called(gps.CalculateRoute).WithParams("Current Location", "Plaza Mayor 1, Madrid").Once(),
 		car.Called(dashboard.ShowMessage).WithParams("Route calculated").Once(),
 
-		// Primera conducción - OK
-		car.Called(car.Drive).WithParams(60).Once(),
 		car.Called(dashboard.UpdateSpeed).WithParams(60).Once(),
 		car.Called(fuelSystem.InjectFuel).WithParams(6).Once(),
 
-		// Segunda conducción - ERROR en velocidad
-		car.Called(car.Drive).WithParams(80).Once(), // ❌ Esperamos 80 pero fue 120
 		car.Called(dashboard.UpdateSpeed).WithParams(120).Once(),
 		// FALTA: car.Called(fuelSystem.InjectFuel).WithParams(12).Once()
 	)

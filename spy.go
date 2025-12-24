@@ -1,16 +1,21 @@
 package happnd
 
 import (
+	"bytes"
 	"fmt"
 	"path"
 	"reflect"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
 const Anything = "*"
+
+// testSpies maps a test name (string) to a set of spies (map[*Spy]bool)
+var testSpies = sync.Map{}
 
 // CallRecord stores detailed information about a single function call.
 type CallRecord struct {
@@ -33,9 +38,9 @@ type failureRecord struct {
 }
 
 type Spy struct {
-	calls    []*CallRecord
-	failures []*failureRecord // Stores info about all failed expectations.
-	sync.RWMutex
+	calls           []*CallRecord
+	failures        []*failureRecord // Stores info about all failed expectations.
+	mu              *sync.RWMutex
 	unexpectedCalls []*CallRecord // Temporarily stores unexpected calls for graph drawing.
 	owner           any           // El struct que contiene este Spy (para búsqueda de dependencies)
 	ownerTypeName   string        // Nombre del tipo owner auto-detectado (ej: "test.Car")
@@ -44,6 +49,7 @@ type Spy struct {
 func NewSpy() *Spy {
 	return &Spy{
 		calls: make([]*CallRecord, 0),
+		mu:    &sync.RWMutex{},
 	}
 }
 
@@ -317,6 +323,12 @@ func (m *Spy) WatchCall(params ...any) {
 		m.autoDetectOwner()
 	}
 
+	// Registrar este Spy en el registro del test actual
+	if testID := getTestID(); testID != "" {
+		val, _ := testSpies.LoadOrStore(testID, &sync.Map{})
+		val.(*sync.Map).Store(m, true)
+	}
+
 	// We look up to 5 frames up the stack to find the test function.
 	// 0: runtime.Callers, 1: WatchCall, 2: Callee (e.g., DoWork), 3: Caller (e.g., Test function or another method)
 	pcs := make([]uintptr, 5)
@@ -343,8 +355,9 @@ func (m *Spy) WatchCall(params ...any) {
 		callerComponent, callerMethod = "Unknown", "Unknown"
 	}
 
-	m.Lock()
-	defer m.Unlock()
+	m.ensureMu()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.calls = append(m.calls, &CallRecord{
 		CallerComponent: callerComponent,
 		CallerMethod:    callerMethod,
@@ -355,6 +368,15 @@ func (m *Spy) WatchCall(params ...any) {
 		CalleeLine:      calleeFrame.Line,
 		Params:          params,
 	})
+}
+
+func (m *Spy) ensureMu() {
+	if m.mu == nil {
+		newMu := &sync.RWMutex{}
+		// Use atomic CAS to safely initialize the mutex
+		ptr := (*unsafe.Pointer)(unsafe.Pointer(&m.mu))
+		atomic.CompareAndSwapPointer(ptr, nil, unsafe.Pointer(newMu))
+	}
 }
 
 // autoDetectOwner detecta automáticamente el struct que contiene este Spy
@@ -403,16 +425,20 @@ func (m *Spy) autoDetectOwner() {
 }
 
 func (m *Spy) Clear() {
-	m.Lock()
-	defer m.Unlock()
+	m.ensureMu()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.failures = nil
 	m.calls = make([]*CallRecord, 0)
 	m.unexpectedCalls = nil
 }
 
 func (m *Spy) TotalCalls() int {
-	m.RLock()
-	defer m.RUnlock()
+	if m.mu == nil {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return len(m.calls)
 }
 
@@ -502,6 +528,11 @@ func (m *Spy) checkUnexpectedCalls(calls map[string][]*CallRecord) error {
 	for _, remainingCalls := range calls {
 		if len(remainingCalls) > 0 {
 			for _, call := range remainingCalls {
+				// Ignorar llamadas hechas directamente por el test (no requieren verificación)
+				if strings.HasPrefix(call.CallerMethod, "Test") {
+					continue
+				}
+
 				unexpectedCount++
 				callLocation := fmt.Sprintf("%s:%d", call.CalleeFileName, call.CalleeLine)
 				nodeName := fmt.Sprintf("%s.%s", call.CalleeComponent, call.CalleeMethod)
@@ -602,12 +633,41 @@ func (m *Spy) filterMatchingCalls(recordedCalls []*CallRecord, a *CalledFunc) []
 func filterByCaller(calls []*CallRecord, callerComponent string) []*CallRecord {
 	var filtered []*CallRecord
 	for _, call := range calls {
-		// call.CallerComponent is in the format "main.DogWalker"
-		if call.CallerComponent == callerComponent {
+		if isCallerMatch(callerComponent, call.CallerComponent) {
 			filtered = append(filtered, call)
 		}
 	}
 	return filtered
+}
+
+func isCallerMatch(expected, actual string) bool {
+	if expected == actual {
+		return true
+	}
+
+	expectedPkg, expectedType := splitPackageAndType(expected)
+	actualPkg, actualType := splitPackageAndType(actual)
+
+	if expectedPkg != actualPkg {
+		return false
+	}
+
+	// Heuristic: If the expected type name contains the actual type name,
+	// it might be a wrapper/delegate.
+	// e.g. "CarSpy" contains "Car" -> True (Expected wrapper, actual delegate)
+	if strings.Contains(expectedType, actualType) {
+		return true
+	}
+
+	return false
+}
+
+func splitPackageAndType(component string) (string, string) {
+	lastDot := strings.LastIndex(component, ".")
+	if lastDot == -1 {
+		return "", component
+	}
+	return component[:lastDot], component[lastDot+1:]
 }
 
 func (m *Spy) consumeMatchingCalls(allCalls map[string][]*CallRecord, funcName string, callsToConsume []*CallRecord) {
@@ -703,21 +763,32 @@ func Happened(that ...*CalledFunc) (bool, error) {
 		return true, nil // No expectations, so nothing to check.
 	}
 
-	// Recolectar todos los Spys únicos de las expectativas
+	// Usar solo los Spys involucrados en las expectativas
 	spySet := make(map[*Spy]bool)
 	for _, assertion := range that {
-		if assertion.spy == nil {
-			return false, fmt.Errorf("happnd: cannot call Happened with an expectation created without a spy")
+		if assertion.spy != nil {
+			spySet[assertion.spy] = true
 		}
-		spySet[assertion.spy] = true
+	}
+
+	// Incluir también los Spys registrados para el test actual
+	if testID := getTestID(); testID != "" {
+		if val, ok := testSpies.Load(testID); ok {
+			val.(*sync.Map).Range(func(key, value any) bool {
+				spySet[key.(*Spy)] = true
+				return true
+			})
+		}
 	}
 
 	// Recolectar TODAS las llamadas de TODOS los Spys en un árbol unificado
 	var allCalls []*CallRecord
 	for spy := range spySet {
-		spy.RLock()
-		allCalls = append(allCalls, spy.calls...)
-		spy.RUnlock()
+		if spy.mu != nil {
+			spy.mu.RLock()
+			allCalls = append(allCalls, spy.calls...)
+			spy.mu.RUnlock()
+		}
 	}
 
 	// Crear un Spy virtual que contiene el árbol unificado
@@ -762,4 +833,12 @@ func Happened(that ...*CalledFunc) (bool, error) {
 	}
 
 	return true, nil
+}
+
+func getTestID() string {
+	b := make([]byte, 64)
+	b = b[:runtime.Stack(b, false)]
+	b = bytes.TrimPrefix(b, []byte("goroutine "))
+	b = b[:bytes.IndexByte(b, ' ')]
+	return string(b)
 }

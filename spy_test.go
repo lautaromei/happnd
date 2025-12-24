@@ -23,11 +23,9 @@ func (ts *TestSubject) AnotherMethod() {
 }
 
 func TestSpy_Happened(t *testing.T) {
-	spy := NewSpy()
-	subject := &TestSubject{spy: spy}
-
 	t.Run("succeeds when all expectations match", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse()
 
@@ -45,7 +43,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("fails on unexpected call", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse() // This one is unexpected
 
@@ -64,7 +63,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("fails on missing call", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("hello", 123)
 
 		ok, err := Happened(
@@ -83,7 +83,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("fails on mismatched parameters", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("world", 456)
 
 		ok, err := Happened(
@@ -104,7 +105,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("fails on wrong number of calls", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("hello", 123)
 		subject.DoSomething("hello", 123)
 
@@ -126,7 +128,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("succeeds with Times(n)", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("repeat", 0)
 		subject.DoSomething("repeat", 0)
 		subject.DoSomething("repeat", 0)
@@ -141,7 +144,8 @@ func TestSpy_Happened(t *testing.T) {
 	})
 
 	t.Run("succeeds with Anything matcher", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		subject := &TestSubject{spy: spy}
 		subject.DoSomething("any string", 999)
 
 		ok, err := Happened(
@@ -203,12 +207,10 @@ func (os *OuterService) PerformAction() {
 }
 
 func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
-	spy := NewSpy()
-	inner := &InnerService{spy: spy}
-	outer := &OuterService{spy: spy, inner: inner}
-
 	t.Run("succeeds when nested call with struct param is expected correctly", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		inner := &InnerService{spy: spy}
+		outer := &OuterService{spy: spy, inner: inner}
 
 		outer.PerformAction()
 
@@ -224,7 +226,9 @@ func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
 	})
 
 	t.Run("fails when struct param does not match", func(t *testing.T) {
-		spy.Clear()
+		spy := &Spy{}
+		inner := &InnerService{spy: spy}
+		outer := &OuterService{spy: spy, inner: inner}
 		outer.PerformAction()
 
 		wrongData := CustomData{ID: 99, Name: "Wrong Data"}

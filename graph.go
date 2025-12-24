@@ -16,8 +16,10 @@ const (
 
 // DrawGraph generates a sequential, ASCII-based representation of the call graph.
 func (m *Spy) DrawGraph(commonPackage string) string {
-	m.RLock()
-	defer m.RUnlock()
+	if m.mu != nil {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+	}
 
 	if len(m.calls) == 0 {
 		return "Call Graph: No calls recorded."
@@ -193,6 +195,15 @@ func (m *Spy) chainToString(chain []*CallRecord, unexpectedSet map[*CallRecord]b
 	var nodeWidths []int
 
 	for i, nodeName := range nodes {
+		var call *CallRecord
+		if drawRoot {
+			if i > 0 {
+				call = chain[i-1]
+			}
+		} else {
+			call = chain[i]
+		}
+
 		isLastNode := (i == len(nodes)-1)
 		params := nodeParams[i]
 		boxLines := m.formatNodeAsLines(nodeName, params, isLastNode, count, stripPackage)
@@ -201,20 +212,13 @@ func (m *Spy) chainToString(chain []*CallRecord, unexpectedSet map[*CallRecord]b
 
 		// If this node is the one that failed the assertion, add failure details.
 		for _, failure := range m.failures {
-			// Check if the current node in the graph matches the failed assertion.
-			// This can be a direct name match or a parameter mismatch where the call itself is the one that failed.
-			isParamMismatchNode := failure.mismatchedCall != nil &&
-				fmt.Sprintf("%s.%s", failure.mismatchedCall.CalleeComponent, failure.mismatchedCall.CalleeMethod) == nodeName
-
-			var isDirectFailureMatch bool
-			if failure.failedAssertion.callerComponent != "" {
-				// Match full "Component.Method" for assertions made with Struct().Called()
-				expectedNodeName := fmt.Sprintf("%s.%s", failure.failedAssertion.callerComponent, failure.failedAssertion.funcName)
-				isDirectFailureMatch = cleanFuncName(nodeName, stripPackage) == cleanFuncName(expectedNodeName, stripPackage)
-			} else {
-				// Match just "Method" for assertions made with Called()
-				isDirectFailureMatch = strings.HasSuffix(cleanFuncName(nodeName, stripPackage), "."+failure.failedAssertion.funcName)
+			if call == nil {
+				continue
 			}
+
+			// Check if the current node in the graph matches the failed assertion.
+			isParamMismatchNode := failure.mismatchedCall != nil && failure.mismatchedCall == call
+			isDirectFailureMatch := call.CalleeMethod == failure.failedAssertion.funcName
 
 			if isDirectFailureMatch || isParamMismatchNode {
 				reason := failure.reason
@@ -234,7 +238,8 @@ func (m *Spy) chainToString(chain []*CallRecord, unexpectedSet map[*CallRecord]b
 				}
 
 				// Re-format the node to show expected vs actual.
-				lines[i] = m.formatNodeAsLinesWithFailure(nodeName, failure, params, isArgMismatch, isCallerMismatch, isCountMismatch, actualCaller, stripPackage)
+				rawNodeName := fmt.Sprintf("%s.%s", call.CalleeComponent, call.CalleeMethod)
+				lines[i] = m.formatNodeAsLinesWithFailure(rawNodeName, failure, params, isArgMismatch, isCallerMismatch, isCountMismatch, actualCaller, stripPackage)
 				break // A node can only have one failure annotation.
 			}
 		}
@@ -352,9 +357,57 @@ func (m *Spy) formatNodeAsLinesWithFailure(name string, failure *failureRecord, 
 	cleanNodeName := cleanFuncName(name, stripPackage)
 
 	if isCallerMismatch {
-		// Format: MyFunc(expected caller: A, actual: B)
-		content = fmt.Sprintf("%s%s%s(expected caller: %s, actual: %s)%s", failureColor, bold, cleanNodeName, assertion.callerComponent, actualCaller, reset)
-	} else if isArgMismatch {
+		// Format:
+		// MethodName
+		//    X Expected Caller: A
+		//    ✓ Actual Caller:   B
+
+		expectedCaller := assertion.callerComponent
+		realCaller := actualCaller
+
+		// If we are stripping packages, try to clean up caller names too for consistency
+		if stripPackage {
+			if parts := strings.Split(expectedCaller, "."); len(parts) > 1 {
+				expectedCaller = strings.Join(parts[1:], ".")
+			}
+			if parts := strings.Split(realCaller, "."); len(parts) > 1 {
+				realCaller = strings.Join(parts[1:], ".")
+			}
+		}
+
+		line1 := fmt.Sprintf("%s%s%s%s", failureColor, bold, cleanNodeName, reset)
+		line2 := fmt.Sprintf("%s   X Expected Caller: %s%s", failureColor, expectedCaller, reset)
+		line3 := fmt.Sprintf("%s   ✓ Actual Caller:   %s%s", green, realCaller, reset)
+
+		w1 := getVisibleLength(line1)
+		w2 := getVisibleLength(line2)
+		w3 := getVisibleLength(line3)
+
+		width := w1
+		if w2 > width {
+			width = w2
+		}
+		if w3 > width {
+			width = w3
+		}
+		width += 2 // Padding
+
+		topLine := "." + strings.Repeat("-", width) + "."
+
+		pad1 := strings.Repeat(" ", width-2-w1)
+		pad2 := strings.Repeat(" ", width-2-w2)
+		pad3 := strings.Repeat(" ", width-2-w3)
+
+		mid1 := fmt.Sprintf("| %s%s |", line1, pad1)
+		mid2 := fmt.Sprintf("| %s%s |", line2, pad2)
+		mid3 := fmt.Sprintf("| %s%s |", line3, pad3)
+
+		bottomLine := "." + strings.Repeat("-", width) + "."
+
+		return []string{topLine, mid1, mid2, mid3, bottomLine}
+	}
+
+	if isArgMismatch {
 		// Format: MyFunc(expected: [1], actual: [2])
 		content = fmt.Sprintf("%s%s%s(expected: %s, %sactual: %s%s)%s", failureColor, bold, cleanNodeName, expectedParamsStr, green, actualStr, failureColor, reset)
 	} else if isCountMismatch {
