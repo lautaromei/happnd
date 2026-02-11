@@ -172,11 +172,91 @@ func TestCar_StartEngine_Success(t *testing.T) {
 	}
 
 	// ✨ car.Called() detecta automáticamente el Spy correcto y valida el caller
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		car.Called(fuelSystem.CheckFuelLevel).Once(),
 		car.Called(engine.CheckOilLevel).Once(),
 		car.Called(engine.Start).Once(),
 		car.Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
+	)
+
+	if !ok {
+		t.Fatalf("Las llamadas esperadas no ocurrieron: %v", happenedErr)
+	}
+}
+
+// Test usando .By() para evitar el wrapper CarSpy
+func TestCar_StartEngine_NoSpyWrapper(t *testing.T) {
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+
+	// Usamos el struct real directamente, sin CarSpy
+	car := &Car{
+		engine:     engine,
+		fuelSystem: fuelSystem,
+		dashboard:  dashboard,
+	}
+
+	_ = car.StartEngine()
+
+	// Usamos .By(car) para indicar explícitamente quién esperamos que haga la llamada
+	ok, happenedErr := happnd.Assert(
+		fuelSystem.Called(fuelSystem.CheckFuelLevel).By(car).Once(),
+		engine.Called(engine.CheckOilLevel).By(car).Once(),
+		engine.Called(engine.Start).By(car).Once(),
+		dashboard.Called(dashboard.ShowMessage).WithParams("Engine started").By(car).Once(),
+	)
+
+	if !ok {
+		t.Fatalf("Las llamadas esperadas no ocurrieron: %v", happenedErr)
+	}
+}
+
+// Test demostrando la sintaxis mejorada para mayor legibilidad
+func TestCar_StartEngine_ReadableSyntax(t *testing.T) {
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	car := &Car{
+		engine:     engine,
+		fuelSystem: fuelSystem,
+		dashboard:  dashboard,
+	}
+
+	_ = car.StartEngine()
+
+	// Opción 2: Agrupar por caller usando happnd.From(car)
+	// Esto evita repetir .By(car) en cada línea y deja claro quién es el actor principal
+	ok, err := happnd.From(car).Happened(
+		fuelSystem.Called(fuelSystem.CheckFuelLevel).Once(),
+		engine.Called(engine.CheckOilLevel).Once(),
+		engine.Called(engine.Start).Once(),
+		dashboard.Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
+	)
+
+	if !ok {
+		t.Fatalf("Falló sintaxis agrupada happnd.From(): %v", err)
+	}
+}
+
+// Test usando happnd.That() para sintaxis estática
+func TestCar_StartEngine_StructSyntax(t *testing.T) {
+	engine := &EngineSpy{}
+	fuelSystem := &FuelSystemSpy{}
+	dashboard := &DashboardSpy{}
+	car := &Car{
+		engine:     engine,
+		fuelSystem: fuelSystem,
+		dashboard:  dashboard,
+	}
+
+	_ = car.StartEngine()
+
+	ok, happenedErr := happnd.Assert(
+		happnd.That(car).Called(fuelSystem.CheckFuelLevel).Once(),
+		happnd.That(car).Called(engine.CheckOilLevel).Once(),
+		happnd.That(car).Called(engine.Start).Once(),
+		happnd.That(car).Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
 	)
 
 	if !ok {
@@ -199,12 +279,12 @@ func TestCar_StartEngine_MissingExpectation(t *testing.T) {
 	_ = car.StartEngine()
 
 	// ❌ Olvidamos verificar engine.CheckOilLevel()
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		car.Called(car.StartEngine).Once(),
 		car.Called(fuelSystem.CheckFuelLevel).Once(),
 		car.Called(engine.Start).Once(),
 		car.Called(dashboard.ShowMessage).WithParams("Engine started").Once(),
-		//car.Called(engine.CheckOilLevel).Once(),
+		car.Called(engine.CheckOilLevel).Once(),
 	)
 
 	if ok {
@@ -229,7 +309,7 @@ func TestCar_Drive_WrongParameters(t *testing.T) {
 	car.Drive(100)
 
 	// ❌ Esperamos velocidad 80 pero fue 100
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		car.Called(dashboard.UpdateSpeed).WithParams(80).Once(),
 		car.Called(dashboard.UpdateSpeed).WithParams(80).Once(),
 		car.Called(fuelSystem.InjectFuel).WithParams(10).Once(),
@@ -263,7 +343,7 @@ func TestCar_CompleteJourney_Success(t *testing.T) {
 	car.Drive(60)
 	car.Drive(80)
 
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		car.Called(fuelSystem.CheckFuelLevel).Once(),
 		car.Called(engine.CheckOilLevel).Once(),
 		car.Called(engine.Start).Once(),
@@ -303,7 +383,7 @@ func TestCar_Drive_WrongCallCount(t *testing.T) {
 	car.Drive(100)
 
 	// ❌ Esperamos solo 2 llamadas pero hubo 3
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		car.Called(car.Drive).Times(2), // Incorrecto, hubo 3
 		car.Called(dashboard.UpdateSpeed).Times(3),
 		car.Called(fuelSystem.InjectFuel).Times(3),
@@ -337,7 +417,7 @@ func TestCar_CompleteJourney_WithErrors(t *testing.T) {
 	car.Drive(60)
 	car.Drive(120) // Conducimos a 120 en vez de 80
 
-	ok, happenedErr := happnd.Happened(
+	ok, happenedErr := happnd.Assert(
 		// Arranque del motor
 		car.Called(car.StartEngine).Once(),
 		car.Called(fuelSystem.CheckFuelLevel).Once(),

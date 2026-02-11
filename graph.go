@@ -331,10 +331,10 @@ func (m *Spy) formatNodeAsLines(name string, params []any, isLastNode bool, coun
 
 	// If it's not a failure node and not an unexpected call, bold just the method name.
 	if !isFailureNode && !strings.HasPrefix(name, bold) {
-		// Split "Struct.Method" into "Struct" and "Method"
+		// Split "That.Method" into "That" and "Method"
 		structAndMethod := cleanFuncName(name, stripPackage)
 		lastDot := strings.LastIndex(structAndMethod, ".")
-		structName := structAndMethod[:lastDot+1] // "Struct."
+		structName := structAndMethod[:lastDot+1] // "That."
 		methodName := structAndMethod[lastDot+1:] // "Method"
 
 		content = fmt.Sprintf("%s%s%s%s%s%s", structName, bold, methodName, reset, paramsStr, multiplier)

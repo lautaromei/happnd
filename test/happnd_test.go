@@ -26,7 +26,7 @@ func TestNotificationFlow(t *testing.T) {
 	notifier.Send("¡Bienvenido!")
 	notifier.Send("Tu pedido ha sido enviado.")
 
-	ok, err := happnd.Happened(
+	ok, err := happnd.Assert(
 		notifier.Called(notifier.Send).WithParams("¡Bienvenido!").Once(),
 		notifier.Called(notifier.Send).WithParams("Tu pedido ha sido enviado.").Once(),
 	)
@@ -72,7 +72,7 @@ func TestNotificationFlow_WithFormatting(t *testing.T) {
 
 	notifier.Send("¡Hola, %s!", "Mundo")
 
-	ok, err := happnd.Happened(
+	ok, err := happnd.Assert(
 		spy.Called(notifier.Send).WithParams("¡Hola, %s!", "Mundo").Once(),
 		spy.Called(formatter.Format).WithParams("¡Hola, %s!", "Mundo").Once(),
 	)

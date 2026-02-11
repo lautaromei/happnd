@@ -29,13 +29,13 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse()
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("hello", 123).Once(),
 			spy.Called(subject.DoSomethingElse).WithParams(),
 		)
 
 		if !ok {
-			t.Errorf("Expected Happened to succeed, but it failed: %v", err)
+			t.Errorf("Expected Assert to succeed, but it failed: %v", err)
 		}
 		if err != nil {
 			t.Errorf("Expected error to be nil, but got: %v", err)
@@ -48,12 +48,12 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomethingElse() // This one is unexpected
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("hello", 123),
 		)
 
 		if ok {
-			t.Error("Expected Happened to fail, but it succeeded")
+			t.Error("Expected Assert to fail, but it succeeded")
 		}
 		if err == nil {
 			t.Error("Expected an error, but got nil")
@@ -67,13 +67,13 @@ func TestSpy_Happened(t *testing.T) {
 		subject := &TestSubject{spy: spy}
 		subject.DoSomething("hello", 123)
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("hello", 123),
 			spy.Called(subject.DoSomethingElse), // This one is missing
 		)
 
 		if ok {
-			t.Error("Expected Happened to fail, but it succeeded")
+			t.Error("Expected Assert to fail, but it succeeded")
 		}
 		if err == nil {
 			t.Error("Expected an error, but got nil")
@@ -87,12 +87,12 @@ func TestSpy_Happened(t *testing.T) {
 		subject := &TestSubject{spy: spy}
 		subject.DoSomething("world", 456)
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("hello", 123),
 		)
 
 		if ok {
-			t.Error("Expected Happened to fail, but it succeeded")
+			t.Error("Expected Assert to fail, but it succeeded")
 		}
 		if err == nil {
 			t.Error("Expected an error, but got nil")
@@ -110,12 +110,12 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("hello", 123)
 		subject.DoSomething("hello", 123)
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("hello", 123).Once(),
 		)
 
 		if ok {
-			t.Error("Expected Happened to fail, but it succeeded")
+			t.Error("Expected Assert to fail, but it succeeded")
 		}
 		if err == nil {
 			t.Error("Expected an error, but got nil")
@@ -134,12 +134,12 @@ func TestSpy_Happened(t *testing.T) {
 		subject.DoSomething("repeat", 0)
 		subject.DoSomething("repeat", 0)
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams("repeat", 0).Times(3),
 		)
 
 		if !ok {
-			t.Errorf("Expected Happened to succeed with Times(3), but it failed: %v", err)
+			t.Errorf("Expected Assert to succeed with Times(3), but it failed: %v", err)
 		}
 	})
 
@@ -148,12 +148,12 @@ func TestSpy_Happened(t *testing.T) {
 		subject := &TestSubject{spy: spy}
 		subject.DoSomething("any string", 999)
 
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(subject.DoSomething).WithParams(Anything, 999),
 		)
 
 		if !ok {
-			t.Errorf("Expected Happened to succeed with Anything matcher, but it failed: %v", err)
+			t.Errorf("Expected Assert to succeed with Anything matcher, but it failed: %v", err)
 		}
 	})
 }
@@ -215,13 +215,13 @@ func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
 		outer.PerformAction()
 
 		expectedData := CustomData{ID: 1, Name: "Test Data"}
-		ok, err := Happened(
+		ok, err := Assert(
 			spy.Called(outer.PerformAction).Once(),
 			spy.Called(inner.ProcessData).WithParams(expectedData).Once(),
 		)
 
 		if !ok {
-			t.Errorf("Expected Happened to succeed, but it failed: %v", err)
+			t.Errorf("Expected Assert to succeed, but it failed: %v", err)
 		}
 	})
 
@@ -232,12 +232,12 @@ func TestSpy_Happened_WithNestedCallAndStructParam(t *testing.T) {
 		outer.PerformAction()
 
 		wrongData := CustomData{ID: 99, Name: "Wrong Data"}
-		ok, _ := Happened(
+		ok, _ := Assert(
 			spy.Called(inner.ProcessData).WithParams(wrongData).Once(),
 		)
 
 		if ok {
-			t.Error("Expected Happened to fail due to struct mismatch, but it succeeded")
+			t.Error("Expected Assert to fail due to struct mismatch, but it succeeded")
 		}
 	})
 }

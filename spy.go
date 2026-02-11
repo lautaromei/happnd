@@ -53,36 +53,6 @@ func NewSpy() *Spy {
 	}
 }
 
-// SetOwner establece el struct dueño de este Spy
-func (s *Spy) SetOwner(owner any) {
-	if s == nil {
-		return
-	}
-	s.owner = owner
-
-	// También establecer el ownerTypeName
-	if owner != nil {
-		ownerType := reflect.TypeOf(owner)
-		if ownerType.Kind() == reflect.Ptr {
-			ownerType = ownerType.Elem()
-		}
-		if ownerType.Kind() == reflect.Struct {
-			ownerPkgName := path.Base(ownerType.PkgPath())
-			s.ownerTypeName = fmt.Sprintf("%s.%s", ownerPkgName, ownerType.Name())
-		}
-	}
-}
-
-// Bind configura automáticamente el owner para todos los structs que tienen Spy embebido
-func Bind(structs ...any) {
-	for _, st := range structs {
-		spy := extractSpyFromField(st)
-		if spy != nil {
-			spy.SetOwner(st)
-		}
-	}
-}
-
 func (s *Spy) Called(function any) *CalledFunc {
 	if s == nil {
 		return &CalledFunc{
@@ -279,11 +249,12 @@ func extractSpyFromField(st any) *Spy {
 type CalledFunc struct {
 	expectedArgs []any
 
-	callerComponent string
-	funcName        string
-	err             error
-	times           int
-	spy             *Spy
+	callerComponent    string
+	alternativeCallers []string
+	funcName           string
+	err                error
+	times              int
+	spy                *Spy
 }
 
 func (a *CalledFunc) Times(n int) *CalledFunc {
@@ -304,6 +275,39 @@ func (a *CalledFunc) WithParams(params ...any) *CalledFunc {
 	}
 	a.expectedArgs = params
 	return a
+}
+
+// By specifies the expected caller of the function.
+// It accepts a struct (to auto-detect "Package.That") or a string (explicit name).
+func (a *CalledFunc) By(caller any) *CalledFunc {
+	if a.err != nil {
+		return a
+	}
+
+	if name, ok := caller.(string); ok {
+		a.callerComponent = name
+		a.alternativeCallers = nil
+		return a
+	}
+
+	t := reflect.TypeOf(caller)
+	if t != nil {
+		if t.Kind() == reflect.Ptr {
+			t = t.Elem()
+		}
+		if t.Kind() == reflect.Struct {
+			pkgPath := t.PkgPath()
+			pkgName := path.Base(pkgPath)
+			a.callerComponent = fmt.Sprintf("%s.%s", pkgName, t.Name())
+			a.alternativeCallers = nil
+		}
+	}
+	return a
+}
+
+// From is an alias for By, improving readability (e.g. "Received(start).From(caller)").
+func (a *CalledFunc) From(caller any) *CalledFunc {
+	return a.By(caller)
 }
 
 func (m *Spy) WatchCall(params ...any) {
@@ -758,7 +762,7 @@ type Matcher interface {
 	String() string
 }
 
-func Happened(that ...*CalledFunc) (bool, error) {
+func Assert(that ...*CalledFunc) (bool, error) {
 	if len(that) == 0 {
 		return true, nil // No expectations, so nothing to check.
 	}
@@ -833,6 +837,25 @@ func Happened(that ...*CalledFunc) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// CallerScope helps group expectations by a common caller.
+type CallerScope struct {
+	caller any
+}
+
+// From creates a CallerScope to group expectations from a specific caller.
+// Usage: happnd.From(car).Assert(...)
+func From(caller any) *CallerScope {
+	return &CallerScope{caller: caller}
+}
+
+// Assert verifies that the expectations occurred, all originating from the scope's caller.
+func (cs *CallerScope) Happened(expectations ...*CalledFunc) (bool, error) {
+	for _, exp := range expectations {
+		exp.By(cs.caller)
+	}
+	return Assert(expectations...)
 }
 
 func getTestID() string {
